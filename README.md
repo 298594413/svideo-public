@@ -1,6 +1,6 @@
 # svideo iOS（个人自用）
 
-从 Android APK（`com.xxx.svideo`，快猫）逆向协议后复刻的 iOS 客户端，TrollStore 安装。
+从 Android APK（`com.xxx.svideo`kuaimao，）逆向协议后复刻的 iOS 客户端，TrollStore 安装。
 
 ## 协议（从 smali 提取）
 
