@@ -859,7 +859,19 @@ struct AuthorProfileView: View {
             await MainActor.run {
                 if let r = r {
                     info = r.profile
-                    let items = r.videos.map { VideoItem($0) }
+                    // 修复：getUserInfo 的 video_list 每条作品不带 mu_name/mu_id（作者信息在顶层），
+                    // 直接 VideoItem($0) 会兜底成"未知"，缓存文件名也会变成 未知_xxx.mp4。
+                    // 这里把顶层作者信息注入每条作品。
+                    let ownerName = (r.profile["mu_name"] as? String) ?? profile.name
+                    let ownerUid = (r.profile["mu_id"] as? String)
+                        ?? (r.profile["mu_id"] as? Int).map(String.init)
+                        ?? profile.muId
+                    let items = r.videos.map { raw -> VideoItem in
+                        var v = raw
+                        if (v["mu_name"] as? String).map({ $0.isEmpty }) ?? true { v["mu_name"] = ownerName }
+                        if (v["mu_id"] as? String).map({ $0.isEmpty }) ?? true { v["mu_id"] = ownerUid }
+                        return VideoItem(v)
+                    }
                     if p == 1 { videos = items } else { videos += items }
                     if r.videos.isEmpty { end = true }
                     page = p
