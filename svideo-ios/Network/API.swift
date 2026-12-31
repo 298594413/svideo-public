@@ -19,8 +19,13 @@ final class API {
     let aesPwd = "625202f9149maomi"
     let aesIv  = "5efd3f6060emaomi"
 
-    /// 当前可用域名（探测后缓存）
-    private(set) var currentDomain: String?
+    /// 当前可用域名（探测后缓存 + 持久化到 UserDefaults，避免每次冷启动重复探测）
+    private(set) var currentDomain: String? {
+        didSet {
+            if let d = currentDomain { UserDefaults.standard.set(d, forKey: "svideo_current_domain") }
+            else { UserDefaults.standard.removeObject(forKey: "svideo_current_domain") }
+        }
+    }
     /// 登录 token（持久化到 UserDefaults，重启保持登录）
     var token: String? {
         didSet {
@@ -30,6 +35,8 @@ final class API {
     }
     init() {
         self.token = UserDefaults.standard.string(forKey: "mu_token")
+        // 复用上次成功的域名，冷启动不再串行探测死域名
+        self.currentDomain = UserDefaults.standard.string(forKey: "svideo_current_domain")
     }
 
     // MARK: - 签名
@@ -50,37 +57,54 @@ final class API {
     }
 
     // MARK: - 域名探测
-    /// 入口地址（从 APK 抓包提取）：先试 getSiteName 下发的域名，再试 smali 域名，再试抓包入口IP
+    /// 候选入口：实测可用的抓包入口排第一，其余备用；并行探测，首个成功即用
+    private let domainCandidates: [(String, String)] = [
+        ("18.167.17.100:8099", "http"),   // 2026-12-31 实测唯一可用（108ms）
+        ("api.cheetah888.com", "https"),
+        ("api.hawkeyegogo.com", "https"),
+        ("api.kkmmapi.com", "https"),
+        ("api.ppmapi.com", "https"),
+        ("888.apikm.com", "https"),
+        ("999.km58888.com", "https"),
+        ("api.mercenary123.com", "https"),
+        ("api.disco8080.com", "https"),
+    ]
+
+    /// 探测当前可用域名：优先复用持久化缓存，否则并行探测（5s 超时，首个成功立即返回）
     func detectDomain() async -> String? {
         if let d = currentDomain { return d }
-        // 候选：(host, scheme, 是否需要端口)
-        let candidates: [(String, String)] = [
-            ("api.cheetah888.com", "https"),
-            ("api.mercenary123.com", "https"),
-            ("api.hawkeyegogo.com", "https"),
-            ("api.disco8080.com", "https"),
-            ("18.167.17.100:8099", "http"),   // 抓包时的实际入口
-            ("api.kkmmapi.com", "https"),
-            ("api.ppmapi.com", "https"),
-            ("888.apikm.com", "https"),
-            ("999.km58888.com", "https"),
-        ]
-        for (host, scheme) in candidates {
-            if await testDomain(host, scheme) {
-                currentDomain = "\(scheme)://\(host)"
-                return currentDomain
+
+        let found = await withTaskGroup(of: String?.self) { group -> String? in
+            for (host, scheme) in domainCandidates {
+                group.addTask {
+                    if await self.testDomain(host, scheme) {
+                        return "\(scheme)://\(host)"
+                    }
+                    return nil
+                }
             }
+            var winner: String?
+            for await result in group {
+                if let r = result {
+                    winner = r
+                    group.cancelAll()
+                    break
+                }
+            }
+            return winner
         }
-        return nil
+        currentDomain = found
+        return found
     }
 
-    /// 探测入口：调 getSiteName，能 AES 解密出域名列表即视为可用
+    /// 探测入口：调 getSiteName，能 AES 解密出域名列表即视为可用；5s 超时防止卡死
     private func testDomain(_ host: String, _ scheme: String) async -> Bool {
         guard let url = URL(string: "\(scheme)://\(host)/api/system/getSiteName") else { return false }
         var all = deviceParams
         all["data"] = aesEncryptHex("{\"type\":\"1\"}")   // 抓包 getSiteName 的 data
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 5
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = signedBody(all).data(using: .utf8)
         do {
@@ -91,6 +115,11 @@ final class API {
                plain.contains("api.") { return true }
             return false
         } catch { return false }
+    }
+
+    /// 业务请求失败（网络错误/无响应）时调用：清掉缓存域名，下次重新探测
+    func invalidateDomain() {
+        currentDomain = nil
     }
 
     // MARK: - 请求体构造
@@ -136,7 +165,10 @@ final class API {
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
             return parseResponse(data)
-        } catch { return nil }
+        } catch {
+            self.invalidateDomain()
+            return nil
+        }
     }
 
     /// 解析响应：可能是明文 JSON，也可能是 AES 加密的大写HEX
