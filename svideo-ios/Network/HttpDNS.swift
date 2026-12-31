@@ -56,13 +56,13 @@ final class HttpDNS {
     /// 等价 APK OkHttp 自定义 Dns（保持 https 原域名与证书校验，只替换解析 IP）
     func fetch(_ url: URL, timeout: TimeInterval = 12) -> Data? {
         guard let host = url.host,
-              let port = url.port ?? (url.scheme == "https" ? 443 : 80),
-              let ip = randomIP(for: host) else { return nil }
-        let params = NWParameters.tls
-        // 设置 SNI = 原域名（服务端按此返回证书，并由系统校验证书链）
-        guard let tlsOptions = params.defaultProtocolStack.tlsOptions,
+              let ip = randomIP(for: host),
               let name = host.cString(using: .utf8) else { return nil }
-        sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, name)
+        let port = url.port ?? (url.scheme == "https" ? 443 : 80)
+        // 设置 SNI = 原域名（服务端按此返回证书，并由系统校验证书链）
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, name)
+        let params = NWParameters(tls: tls)
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return nil }
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: nwPort)
         let conn = NWConnection(to: endpoint, using: params)
