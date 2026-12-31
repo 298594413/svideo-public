@@ -9,19 +9,12 @@ class OrientationLock {
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     static var orientationLock = UIInterfaceOrientationMask.portrait
-    static var backgroundCompletionHandler: (() -> Void)?
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationLock.isLandscapeOnly ? .landscape : .portrait
     }
 
-    /// 后台 URLSession 事件兜底（不申请通知权限，不弹任何提示）
-    func application(_ application: UIApplication,
-                     handleEventsForBackgroundURLSession identifier: String,
-                     completionHandler: @escaping () -> Void) {
-        Self.backgroundCompletionHandler = completionHandler
-    }
 }
 
 @main

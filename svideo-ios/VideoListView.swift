@@ -356,9 +356,8 @@ struct VideoFeedView: View {
                 }
                 loading = false
                 loadError = err
-                // 预加载本页封面（滑动时秒出）+ 入队后台静默下载
+                // 预加载本页封面（滑动时秒出）
                 ImageCache.shared.prefetch(items.map { $0.coverURL.flatMap(URL.init) })
-                ImageCache.shared.backgroundPrefetch(items.compactMap { $0.coverURL })
             }
         }
     }
@@ -374,9 +373,8 @@ struct VideoFeedView: View {
                 squareVideos += nextItems
                 if nextItems.isEmpty { squareEnd = true }   // 空页=到底
                 loadingMore = false
-                // 本页封面并发预加载 + 入队后台静默下载
+                // 本页封面并发预加载
                 ImageCache.shared.prefetch(nextItems.map { $0.coverURL.flatMap(URL.init) })
-                ImageCache.shared.backgroundPrefetch(nextItems.compactMap { $0.coverURL })
                 // 静默预拉下一页：先取列表，再预取其封面（滑动到位时封面已在缓存）
                 if !nextItems.isEmpty && squarePage < 30 {
                     let np = squarePage + 1
@@ -479,43 +477,6 @@ final class ImageCache {
         }
     }
 
-    /// 后台批量预热封面：前台列表加载完就入队，交给 nsurlsessiond 在后台独立下载落盘
-    /// 不唤醒 App、不弹通知；下次打开 App 直接命中磁盘缓存
-    func backgroundPrefetch(_ urls: [String]) {
-        let targets = urls.compactMap { URL(string: $0) }
-            .filter { cachedImage(for: $0) == nil }
-            .prefix(30)   // 单批上限，避免一次性塞太多任务被系统丢弃
-        guard !targets.isEmpty else { return }
-        let sess = Self.backgroundSession
-        for u in targets {
-            let key = u.absoluteString
-            let disk = diskURL(key)
-            if FileManager.default.fileExists(atPath: disk.path) { continue }
-            // 后台 session 忽略 timeoutInterval，由 nsurlsessiond 调度
-            let task = sess.downloadTask(with: u) { tmp, _, err in
-                guard let tmp = tmp, err == nil,
-                      let data = try? Data(contentsOf: tmp),
-                      let img = self.downsample(data: data, to: CGSize(width: 360, height: 540)) else { return }
-                try? data.write(to: disk)
-                self.mem.setObject(img, forKey: key as NSString)
-            }
-            task.resume()
-        }
-    }
-
-    /// 复用同一个后台会话（identifier 唯一，无 delegate、无自引用，纯静默落盘）
-    static let backgroundSession: URLSession = {
-        let cfg = URLSessionConfiguration.background(withIdentifier: "com.svideo.cover-prefetch")
-        cfg.isDiscretionary = false
-        cfg.sessionSendsLaunchEvents = false  // 不唤醒 App、不弹通知
-        cfg.allowsCellularAccess = true
-        return URLSession(configuration: cfg)
-    }()
-
-    /// 从列表数据中收集封面URL（供后台预热）
-    static func coverURLs(from items: [[String: Any]]) -> [String] {
-        items.compactMap { $0["mv_img_url"] as? String }
-    }
 }
 
 /// 网格项：第一版排版（GeometryReader 固定高）+ ImageCache 防黑
