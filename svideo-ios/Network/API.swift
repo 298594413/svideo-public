@@ -185,22 +185,11 @@ final class API {
         return nil
     }
 
-    /// AES-CBC 解密 → 明文字符串（去PKCS7 padding）
+    /// AES-CBC 解密 → 明文字符串（CommonCrypto，自动去 PKCS7 padding）
     func aesDecryptHex(_ hex: String) -> String? {
         guard let ct = hexToBytes(hex), ct.count % 16 == 0 else { return nil }
-        let key = Array(padded16(aesPwd))
-        let iv  = Array(padded16(aesIv))
-        var out = [UInt8]()
-        var prev = iv
-        var block = [UInt8](repeating: 0, count: 16)
-        for i in stride(from: 0, to: ct.count, by: 16) {
-            for j in 0..<16 { block[j] = ct[i+j] }
-            let dec = aesDecryptBlock(block, key: key)
-            for j in 0..<16 { out.append(dec[j] ^ prev[j]) }
-            prev = block
-        }
-        guard let pad = out.last, pad > 0, pad <= 16 else { return nil }
-        return String(bytes: out.dropLast(Int(pad)), encoding: .utf8)
+        let plain = aesCBC(ct, encrypt: false)
+        return String(bytes: plain, encoding: .utf8)
     }
 
     private func hexToBytes(_ hex: String) -> [UInt8]? {
@@ -226,9 +215,9 @@ final class API {
             key.withUnsafeBytes { keyPtr in
                 iv.withUnsafeBytes { ivPtr in
                     CCCrypt(
-                        encrypt ? kCCEncrypt : kCCDecrypt,
-                        kCCAlgorithmAES,
-                        kCCOptionPKCS7Padding,
+                        UInt32(encrypt ? kCCEncrypt : kCCDecrypt),
+                        UInt32(kCCAlgorithmAES),
+                        UInt32(kCCOptionPKCS7Padding),
                         keyPtr.baseAddress, kCCKeySizeAES128,
                         ivPtr.baseAddress,
                         dataPtr.baseAddress, data.count,
