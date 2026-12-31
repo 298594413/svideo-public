@@ -356,11 +356,9 @@ struct VideoFeedView: View {
                 }
                 loading = false
                 loadError = err
-                // 预加载本页封面（滑动时秒出）+ 记录URL供后台续下
+                // 预加载本页封面（滑动时秒出）+ 入队后台静默下载
                 ImageCache.shared.prefetch(items.map { $0.coverURL.flatMap(URL.init) })
-                UserDefaults.standard.set(
-                    Array(items.compactMap { $0.coverURL }.suffix(120)),
-                    forKey: "bg_cover_urls")
+                ImageCache.shared.backgroundPrefetch(items.compactMap { $0.coverURL })
             }
         }
     }
@@ -376,12 +374,9 @@ struct VideoFeedView: View {
                 squareVideos += nextItems
                 if nextItems.isEmpty { squareEnd = true }   // 空页=到底
                 loadingMore = false
-                // 本页封面并发预加载 + 记录URL供后台续下
+                // 本页封面并发预加载 + 入队后台静默下载
                 ImageCache.shared.prefetch(nextItems.map { $0.coverURL.flatMap(URL.init) })
-                let coverURLs = nextItems.compactMap { $0.coverURL }
-                var saved = UserDefaults.standard.stringArray(forKey: "bg_cover_urls") ?? []
-                saved.append(contentsOf: coverURLs)
-                UserDefaults.standard.set(Array(saved.suffix(120)), forKey: "bg_cover_urls")
+                ImageCache.shared.backgroundPrefetch(nextItems.compactMap { $0.coverURL })
                 // 静默预拉下一页：先取列表，再预取其封面（滑动到位时封面已在缓存）
                 if !nextItems.isEmpty && squarePage < 30 {
                     let np = squarePage + 1
@@ -401,7 +396,7 @@ struct VideoFeedView: View {
 }
 
 /// 封面图缓存（内存+磁盘，解决下滑后重新加载变黑）
-final class ImageCache {
+final class ImageCache: NSObject, URLSessionDelegate {
     static let shared = ImageCache()
     private let mem = NSCache<NSString, UIImage>()
     private var diskDir: URL {
@@ -484,20 +479,20 @@ final class ImageCache {
         }
     }
 
-    /// 后台批量预热封面：App 进后台/启动时调用，使用 background URLSession
-    /// 即使锁屏或切到别的 App，系统仍会继续下载已入队的封面
+    /// 后台批量预热封面：前台列表加载完就入队，交给 nsurlsessiond 在后台独立下载落盘
+    /// 不唤醒 App、不弹通知；下次打开 App 直接命中磁盘缓存
     func backgroundPrefetch(_ urls: [String]) {
         let targets = urls.compactMap { URL(string: $0) }
             .filter { cachedImage(for: $0) == nil }
+            .prefix(30)   // 单批上限，避免一次性塞太多任务被系统丢弃
         guard !targets.isEmpty else { return }
         let sess = Self.backgroundSession
         for u in targets {
             let key = u.absoluteString
             let disk = diskURL(key)
             if FileManager.default.fileExists(atPath: disk.path) { continue }
-            var req = URLRequest(url: u)
-            req.timeoutInterval = 15
-            let task = sess.downloadTask(with: req) { tmp, resp, err in
+            // 后台 session 忽略 timeoutInterval，由 nsurlsessiond 调度
+            let task = sess.downloadTask(with: u) { tmp, _, err in
                 guard let tmp = tmp, err == nil,
                       let data = try? Data(contentsOf: tmp),
                       let img = self.downsample(data: data, to: CGSize(width: 360, height: 540)) else { return }
@@ -508,14 +503,22 @@ final class ImageCache {
         }
     }
 
-    /// 复用同一个后台会话（identifier 唯一，保证系统能续传）
+    /// 复用同一个后台会话（identifier 唯一）
     static let backgroundSession: URLSession = {
         let cfg = URLSessionConfiguration.background(withIdentifier: "com.svideo.cover-prefetch")
-        cfg.isDiscretionary = false          // 不等WiFi/充电，尽快下
-        cfg.sessionSendsLaunchEvents = true  // 完成后可唤醒 App
+        cfg.isDiscretionary = false
+        cfg.sessionSendsLaunchEvents = false  // 不唤醒 App、不弹通知，纯静默落盘
         cfg.allowsCellularAccess = true
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: ImageCache.shared, delegateQueue: nil)
     }()
+
+    /// 后台 session 事件兜底（若系统唤醒则释放 completionHandler）
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async {
+            AppDelegate.backgroundCompletionHandler?()
+            AppDelegate.backgroundCompletionHandler = nil
+        }
+    }
 
     /// 从列表数据中收集封面URL（供后台预热）
     static func coverURLs(from items: [[String: Any]]) -> [String] {
