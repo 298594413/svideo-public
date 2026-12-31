@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import CryptoKit
 
 /// 缓存管理：播放过的视频后台下载到 Documents/VideoCache/
 final class CacheStore: ObservableObject {
@@ -355,8 +356,11 @@ struct VideoFeedView: View {
                 }
                 loading = false
                 loadError = err
-                // 预加载本页封面（滑动时秒出）
+                // 预加载本页封面（滑动时秒出）+ 记录URL供后台续下
                 ImageCache.shared.prefetch(items.map { $0.coverURL.flatMap(URL.init) })
+                UserDefaults.standard.set(
+                    Array(items.compactMap { $0.coverURL }.suffix(120)),
+                    forKey: "bg_cover_urls")
             }
         }
     }
@@ -372,8 +376,12 @@ struct VideoFeedView: View {
                 squareVideos += nextItems
                 if nextItems.isEmpty { squareEnd = true }   // 空页=到底
                 loadingMore = false
-                // 本页封面并发预加载
+                // 本页封面并发预加载 + 记录URL供后台续下
                 ImageCache.shared.prefetch(nextItems.map { $0.coverURL.flatMap(URL.init) })
+                let coverURLs = nextItems.compactMap { $0.coverURL }
+                var saved = UserDefaults.standard.stringArray(forKey: "bg_cover_urls") ?? []
+                saved.append(contentsOf: coverURLs)
+                UserDefaults.standard.set(Array(saved.suffix(120)), forKey: "bg_cover_urls")
                 // 静默预拉下一页：先取列表，再预取其封面（滑动到位时封面已在缓存）
                 if !nextItems.isEmpty && squarePage < 30 {
                     let np = squarePage + 1
@@ -402,8 +410,12 @@ final class ImageCache {
         try? FileManager.default.createDirectory(at: p, withIntermediateDirectories: true)
         return p
     }
+    /// 稳定磁盘文件名：SHA256 前16字节 hex，跨进程重启不变
+    /// （旧版 String.hashValue 每次启动随机，导致重启后全部封面缓存失效重下）
     private func diskURL(_ key: String) -> URL {
-        diskDir.appendingPathComponent("img_" + String(key.hashValue.magnitude) + ".jpg")
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let name = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return diskDir.appendingPathComponent("img_" + name + ".jpg")
     }
     func cachedImage(for url: URL?) -> UIImage? {
         guard let url = url else { return nil }
@@ -422,7 +434,9 @@ final class ImageCache {
                 completion(img); return
             }
         }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10   // 单张封面最多10s，避免慢CDN拖死整批
+        URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data = data else { completion(nil); return }
             try? data.write(to: disk)
             let img = self.downsample(data: data, to: targetSize) ?? UIImage(data: data)
@@ -453,20 +467,59 @@ final class ImageCache {
         return UIImage(cgImage: cg)
     }
 
-    /// 批量并发预加载封面（服务端CDN慢，串行太慢；6路并发）
+    /// 批量并发预加载封面（10路并发，等全部完成后返回；用后台会话支持切后台继续下）
     func prefetch(_ urls: [URL?]) {
         let targets = urls.compactMap { $0 }.filter { cachedImage(for: $0) == nil }
         guard !targets.isEmpty else { return }
         let group = DispatchGroup()
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = 6
+        q.maxConcurrentOperationCount = 10
         for u in targets {
             group.enter()
             q.addOperation {
-                self.load(url: u) { _ in }   // 拉进磁盘缓存
-                group.leave()
+                self.load(url: u) { _ in
+                    group.leave()   // 下载真正完成后才 leave
+                }
             }
         }
+    }
+
+    /// 后台批量预热封面：App 进后台/启动时调用，使用 background URLSession
+    /// 即使锁屏或切到别的 App，系统仍会继续下载已入队的封面
+    func backgroundPrefetch(_ urls: [String]) {
+        let targets = urls.compactMap { URL(string: $0) }
+            .filter { cachedImage(for: $0) == nil }
+        guard !targets.isEmpty else { return }
+        let sess = Self.backgroundSession
+        for u in targets {
+            let key = u.absoluteString
+            let disk = diskURL(key)
+            if FileManager.default.fileExists(atPath: disk.path) { continue }
+            var req = URLRequest(url: u)
+            req.timeoutInterval = 15
+            let task = sess.downloadTask(with: req) { tmp, resp, err in
+                guard let tmp = tmp, err == nil,
+                      let data = try? Data(contentsOf: tmp),
+                      let img = self.downsample(data: data, to: CGSize(width: 360, height: 540)) else { return }
+                try? data.write(to: disk)
+                self.mem.setObject(img, forKey: key as NSString)
+            }
+            task.resume()
+        }
+    }
+
+    /// 复用同一个后台会话（identifier 唯一，保证系统能续传）
+    static let backgroundSession: URLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: "com.svideo.cover-prefetch")
+        cfg.isDiscretionary = false          // 不等WiFi/充电，尽快下
+        cfg.sessionSendsLaunchEvents = true  // 完成后可唤醒 App
+        cfg.allowsCellularAccess = true
+        return URLSession(configuration: cfg)
+    }()
+
+    /// 从列表数据中收集封面URL（供后台预热）
+    static func coverURLs(from items: [[String: Any]]) -> [String] {
+        items.compactMap { $0["mv_img_url"] as? String }
     }
 }
 

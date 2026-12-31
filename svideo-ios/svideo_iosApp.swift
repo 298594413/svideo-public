@@ -13,6 +13,14 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationLock.isLandscapeOnly ? .landscape : .portrait
     }
+
+    /// App 切到后台时，把最近列表的封面入队到后台 URLSession 继续下载
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        let cached = UserDefaults.standard.stringArray(forKey: "bg_cover_urls") ?? []
+        if !cached.isEmpty {
+            ImageCache.shared.backgroundPrefetch(cached)
+        }
+    }
 }
 
 @main
