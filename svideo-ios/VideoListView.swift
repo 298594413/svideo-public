@@ -396,7 +396,7 @@ struct VideoFeedView: View {
 }
 
 /// 封面图缓存（内存+磁盘，解决下滑后重新加载变黑）
-final class ImageCache: NSObject, URLSessionDelegate {
+final class ImageCache {
     static let shared = ImageCache()
     private let mem = NSCache<NSString, UIImage>()
     private var diskDir: URL {
@@ -503,22 +503,14 @@ final class ImageCache: NSObject, URLSessionDelegate {
         }
     }
 
-    /// 复用同一个后台会话（identifier 唯一）
+    /// 复用同一个后台会话（identifier 唯一，无 delegate、无自引用，纯静默落盘）
     static let backgroundSession: URLSession = {
         let cfg = URLSessionConfiguration.background(withIdentifier: "com.svideo.cover-prefetch")
         cfg.isDiscretionary = false
-        cfg.sessionSendsLaunchEvents = false  // 不唤醒 App、不弹通知，纯静默落盘
+        cfg.sessionSendsLaunchEvents = false  // 不唤醒 App、不弹通知
         cfg.allowsCellularAccess = true
-        return URLSession(configuration: cfg, delegate: ImageCache.shared, delegateQueue: nil)
+        return URLSession(configuration: cfg)
     }()
-
-    /// 后台 session 事件兜底（若系统唤醒则释放 completionHandler）
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async {
-            AppDelegate.backgroundCompletionHandler?()
-            AppDelegate.backgroundCompletionHandler = nil
-        }
-    }
 
     /// 从列表数据中收集封面URL（供后台预热）
     static func coverURLs(from items: [[String: Any]]) -> [String] {
