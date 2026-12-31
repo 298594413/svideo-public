@@ -427,15 +427,25 @@ final class ImageCache {
                 completion(img); return
             }
         }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10   // 单张封面最多10s，避免慢CDN拖死整批
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            guard let data = data else { completion(nil); return }
+        // 复刻 APK：HttpDNS 解析 IP + TLS SNI 直连；失败回退普通 URLSession
+        func finish(_ data: Data?) {
+            guard let data = data else { DispatchQueue.main.async { completion(nil) }; return }
             try? data.write(to: disk)
             let img = self.downsample(data: data, to: targetSize) ?? UIImage(data: data)
             if let img = img { self.mem.setObject(img, forKey: url.absoluteString as NSString) }
             DispatchQueue.main.async { completion(img) }
-        }.resume()
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let data = HttpDNS.shared.fetch(url, timeout: 10) {
+                finish(data)
+                return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10
+            URLSession.shared.dataTask(with: req) { data, _, _ in
+                finish(data)
+            }.resume()
+        }
     }
 
     /// 按目标尺寸降采样解码（ImageIO，省内存省解码时间）
